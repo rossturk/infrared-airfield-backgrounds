@@ -31,8 +31,11 @@ With [just](https://github.com/casey/just) installed:
 
 Every recipe says what it is about to change before it changes it.
 
-- **macOS:** tested. `shuffle` installs a launchd agent, which `off` and `undo`
-  remove.
+- **macOS:** tested. `shuffle` installs a launchd agent that stays running,
+  which `off` and `undo` remove. macOS only lets a program change the desktop
+  that is in view, so that one changes at once and each other desktop changes
+  when you switch to it. `undo` puts the saved background back on the desktop
+  in view only.
 - **Linux:** GNOME and KDE Plasma, using the desktop's own slideshow. Not yet
   run on a real desktop.
 - **Windows:** uses Windows' own slideshow. Not yet run.

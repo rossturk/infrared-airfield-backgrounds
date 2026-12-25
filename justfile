@@ -3,11 +3,14 @@
 #   just shuffle       a new picture every 30 minutes
 #   just shuffle 10    ...or every 10
 #   just undo          stop, and put back the background from before
-#   just off           stop, and keep the current picture (macOS)
+#   just off           stop, and keep the current pictures (macOS)
+#   just next          switch to another picture now (macOS)
 #
 # Windows and Linux (GNOME, KDE Plasma) get the system's own slideshow, pointed
-# at 5k/jpeg. macOS has no scriptable shuffle, so there `shuffle` installs a
-# launchd agent that runs `just next` on a timer.
+# at 5k/jpeg. macOS has no scriptable shuffle, and only lets a program change
+# the desktop that is in view. So there `shuffle` installs a launchd agent that
+# stays running: it chooses a new picture on a timer, shows it at once on the
+# desktop in view, and shows it on each other desktop as you switch to it.
 #
 # Every recipe says what it is about to change before it changes it. The
 # background from before the first change is saved, and kept until `just undo`.
@@ -22,25 +25,33 @@ _default:
 
 # ---------------------------------------------------------------- macOS
 
-# Change the background every so many minutes, starting now.
+# Change the background on every desktop every so many minutes, starting now.
 [macos]
 shuffle minutes="30":
     #!/bin/sh
     set -eu
+    case "{{ minutes }}" in
+    ''|*[!0-9.]*) echo "Give the minutes as a number, such as: just shuffle 10" >&2; exit 1 ;;
+    esac
     service="gui/$(id -u)/{{ agent }}"
     plist="$HOME/Library/LaunchAgents/{{ agent }}.plist"
+    log="$HOME/Library/Logs/{{ agent }}.log"
     cat <<NOTICE
-    This installs a launchd agent, {{ agent }}, that sets a new
-    background from 5k/heic every {{ minutes }} min, starting now and again at each login.
-    It is written to $plist
+    This installs a launchd agent, {{ agent }}, that stays running in
+    the background. Every {{ minutes }} min, starting now and again at each login, it chooses
+    a new background from 5k/heic. The desktop in view changes at once, and each
+    other desktop changes when you switch to it.
+      agent  $plist
+      log    $log
     The background you have now is saved first.
-      just off    stops it and keeps the current picture
+      just off    stops it and keeps the current pictures
       just undo   stops it and puts the saved background back
     macOS may show a "Background Items Added" notification for just.
     NOTICE
     launchctl bootout "$service" 2>/dev/null || true
     while launchctl print "$service" >/dev/null 2>&1; do sleep 0.2; done
-    mkdir -p "$HOME/Library/LaunchAgents"
+    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+    : > "$log"
     cat > "$plist" <<EOF
     <?xml version="1.0" encoding="UTF-8"?>
     <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -52,99 +63,184 @@ shuffle minutes="30":
             <string>$(command -v just)</string>
             <string>--justfile</string>
             <string>{{ justfile() }}</string>
-            <string>next</string>
+            <string>_mac</string>
+            <string>watch</string>
+            <string>{{ minutes }}</string>
         </array>
-        <key>StartInterval</key><integer>$(( {{ minutes }} * 60 ))</integer>
         <key>RunAtLoad</key><true/>
+        <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+        <key>ThrottleInterval</key><integer>60</integer>
+        <key>StandardErrorPath</key><string>$log</string>
     </dict>
     </plist>
     EOF
     launchctl bootstrap "gui/$(id -u)" "$plist"
 
-# Switch every screen to another picture from the set.
+# Switch to another picture now.
 [macos]
-next:
-    #!/usr/bin/osascript -lJavaScript
-    function run() {
-        ObjC.import('AppKit')
-        const dir = '{{ pictures }}/heic'
-        const saved = $.NSHomeDirectory().js + '/Library/Application Support/{{ agent }}/before.json'
-        const files = $.NSFileManager.defaultManager
-        const workspace = $.NSWorkspace.sharedWorkspace
-        const screens = $.NSScreen.screens
-        const names = ObjC.deepUnwrap(files.contentsOfDirectoryAtPathError(dir, null))
-            .filter(file => file.endsWith('.heic'))
-        const text = $.NSString.stringWithContentsOfFileEncodingError(saved, $.NSUTF8StringEncoding, null)
-        const before = text.isNil() ? {} : JSON.parse(text.js)
-        for (let i = 0; i < screens.count; i++) {
-            const screen = screens.objectAtIndex(i)
-            const name = screen.localizedName.js
-            const current = workspace.desktopImageURLForScreen(screen)
-            // What a screen showed before its first change is kept for `just undo`.
-            if (!current.isNil() && !(name in before)) {
-                before[name] = current.path.js
-                files.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(
-                    $(saved).stringByDeletingLastPathComponent, true, $(), null)
-                $(JSON.stringify(before)).writeToFileAtomicallyEncodingError(saved, true, $.NSUTF8StringEncoding, null)
-            }
-            const others = names.filter(file => current.isNil() || file !== current.lastPathComponent.js)
-            const pool = others.length ? others : names
-            const pick = pool[Math.floor(Math.random() * pool.length)]
-            console.log('Setting the background on ' + name + ' to ' + pick)
-            const done = workspace.setDesktopImageURLForScreenOptionsError(
-                $.NSURL.fileURLWithPath(dir + '/' + pick), screen, workspace.desktopImageOptionsForScreen(screen), null)
-            if (!done) throw new Error('macOS refused ' + pick)
-        }
-    }
+next: && (_mac "next")
+    @echo "Choosing another picture. The desktop in view changes now; while the shuffle is running, the others change as you switch to them."
 
-# Stop changing the background. The current picture stays.
+# Stop changing the background. Every desktop keeps the picture it has.
 [macos]
-off:
-    @echo "Removing the launchd agent {{ agent }}. The background stays on its current picture."
-    @launchctl bootout "gui/$(id -u)/{{ agent }}" 2>/dev/null || true
-    @rm -f "$HOME/Library/LaunchAgents/{{ agent }}.plist"
+off: && _stop
+    @echo "Removing the launchd agent {{ agent }}. Every desktop keeps the picture it has now."
 
 # Stop, and put back the background from before the shuffle.
 [macos]
-undo: && _restore
-    @echo "Removing the launchd agent {{ agent }} and putting back the background from before the shuffle."
-    @launchctl bootout "gui/$(id -u)/{{ agent }}" 2>/dev/null || true
-    @rm -f "$HOME/Library/LaunchAgents/{{ agent }}.plist"
+undo: && _stop (_mac "restore")
+    @echo "Removing the launchd agent {{ agent }} and putting the saved background back on the desktop in view."
+    @echo "Other desktops keep the picture they have now: macOS only lets a program change the desktop in view."
 
+[macos]
+_stop:
+    @launchctl bootout "gui/$(id -u)/{{ agent }}" 2>/dev/null || true
+    @while launchctl print "gui/$(id -u)/{{ agent }}" >/dev/null 2>&1; do sleep 0.2; done
+    @rm -f "$HOME/Library/LaunchAgents/{{ agent }}.plist" "$HOME/Library/Logs/{{ agent }}.log" "$HOME/Library/Application Support/{{ agent }}/now.json"
+
+# The three things that touch the background: next, watch and restore.
+#
 # macOS only reports a picture file, so an aerial or other moving wallpaper
 # does not come back as it was.
 [macos]
-_restore:
+_mac mode minutes="0":
     #!/usr/bin/osascript -lJavaScript
-    function run() {
-        ObjC.import('AppKit')
-        const saved = $.NSHomeDirectory().js + '/Library/Application Support/{{ agent }}/before.json'
-        const files = $.NSFileManager.defaultManager
-        const workspace = $.NSWorkspace.sharedWorkspace
-        const screens = $.NSScreen.screens
-        const text = $.NSString.stringWithContentsOfFileEncodingError(saved, $.NSUTF8StringEncoding, null)
-        if (text.isNil()) {
-            console.log('Nothing to put back: no background was saved.')
-            return
+    ObjC.import('AppKit')
+
+    const pictures = '{{ pictures }}/heic'
+    const folder = $.NSHomeDirectory().js + '/Library/Application Support/{{ agent }}'
+    const files = $.NSFileManager.defaultManager
+    const workspace = $.NSWorkspace.sharedWorkspace
+    let watching = false
+
+    function load(name) {
+        const text = $.NSString.stringWithContentsOfFileEncodingError(folder + '/' + name, $.NSUTF8StringEncoding, null)
+        return text.isNil() ? {} : JSON.parse(text.js)
+    }
+
+    function save(name, value) {
+        files.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(folder, true, $(), null)
+        $(JSON.stringify(value)).writeToFileAtomicallyEncodingError(folder + '/' + name, true, $.NSUTF8StringEncoding, null)
+    }
+
+    // The log of the agent gets the time on each line.
+    function say(text) {
+        console.log(watching ? new Date().toLocaleString() + '  ' + text : text)
+    }
+
+    // Every attached screen, with the picture on the desktop it has in view.
+    function screens() {
+        const attached = $.NSScreen.screens
+        const list = []
+        for (let i = 0; i < attached.count; i++) {
+            const screen = attached.objectAtIndex(i)
+            const url = workspace.desktopImageURLForScreen(screen)
+            list.push({ screen, name: screen.localizedName.js, showing: url.isNil() ? null : url.path.js })
         }
-        const before = JSON.parse(text.js)
-        for (let i = 0; i < screens.count; i++) {
-            const screen = screens.objectAtIndex(i)
-            const name = screen.localizedName.js
+        return list
+    }
+
+    function show(screen, picture) {
+        return workspace.setDesktopImageURLForScreenOptionsError(
+            $.NSURL.fileURLWithPath(picture), screen, workspace.desktopImageOptionsForScreen(screen), null)
+    }
+
+    function same(one, other) {
+        const real = path => $(path).stringByResolvingSymlinksInPath.js
+        return Boolean(one && other) && real(one) === real(other)
+    }
+
+    // Choose another picture for each screen, then show it.
+    function choose() {
+        const names = (ObjC.deepUnwrap(files.contentsOfDirectoryAtPathError(pictures, null)) || [])
+            .filter(file => file.endsWith('.heic'))
+        if (!names.length) throw new Error('No pictures in ' + pictures)
+        const chosen = load('now.json')
+        const before = load('before.json')
+        for (const { name, showing } of screens()) {
+            // What a screen showed before its first change is kept for `just undo`.
+            if (showing && !(name in before)) {
+                before[name] = showing
+                save('before.json', before)
+            }
+            const last = [chosen[name], showing].map(path => path && path.split('/').pop())
+            const others = names.filter(file => !last.includes(file))
+            const pool = others.length ? others : names
+            chosen[name] = pictures + '/' + pool[Math.floor(Math.random() * pool.length)]
+        }
+        save('now.json', chosen)
+        catchUp()
+    }
+
+    // Show the chosen picture on each desktop in view that does not show it yet.
+    // macOS only lets a program change the desktop that is in view, so the agent
+    // calls this again whenever another desktop comes into view.
+    function catchUp() {
+        const chosen = load('now.json')
+        for (const { screen, name, showing } of screens()) {
+            const picture = chosen[name]
+            if (!picture || same(picture, showing)) continue
+            say('Setting the background on ' + name + ' to ' + picture.split('/').pop())
+            if (!show(screen, picture)) say('  macOS refused it.')
+        }
+    }
+
+    function restore() {
+        const before = load('before.json')
+        if (!Object.keys(before).length) say('Nothing to put back: no background was saved.')
+        for (const { screen, name } of screens()) {
             if (!(name in before)) continue
-            console.log('Setting the background on ' + name + ' back to ' + before[name])
-            const done = workspace.setDesktopImageURLForScreenOptionsError(
-                $.NSURL.fileURLWithPath(before[name]), screen, workspace.desktopImageOptionsForScreen(screen), null)
-            if (!done) console.log('  macOS refused it: that file has probably been moved or deleted.')
+            say('Setting the background on ' + name + ' back to ' + before[name])
+            if (!show(screen, before[name])) say('  macOS refused it: that file has probably been moved or deleted.')
             delete before[name]
         }
         const waiting = Object.keys(before)
         if (waiting.length) {
-            $(JSON.stringify(before)).writeToFileAtomicallyEncodingError(saved, true, $.NSUTF8StringEncoding, null)
-            console.log('Not attached now, so still saved: ' + waiting.join(', ') + '. Run just undo again when attached.')
+            save('before.json', before)
+            say('Not attached now, so still saved: ' + waiting.join(', ') + '. Run just undo again when attached.')
         } else {
-            files.removeItemAtPathError($(saved).stringByDeletingLastPathComponent, null)
+            files.removeItemAtPathError(folder, null)
         }
+    }
+
+    // Stay running: choose on a timer, and catch each desktop up as it comes into view.
+    function watch(minutes) {
+        if (!(minutes > 0)) throw new Error('Give the minutes as a number above zero.')
+        watching = true
+        const attempt = work => () => {
+            try { work() } catch (error) { say(String(error)) }
+        }
+        const after = (seconds, action, repeats) =>
+            $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(seconds, agent, action, $(), repeats)
+        ObjC.registerSubclass({
+            name: 'BackgroundShuffle',
+            methods: {
+                'timer:': { types: ['void', ['id']], implementation: attempt(choose) },
+                'settled:': { types: ['void', ['id']], implementation: attempt(catchUp) },
+                'arrived:': {
+                    types: ['void', ['id']],
+                    implementation: attempt(() => {
+                        catchUp()
+                        // For a moment macOS can still report the picture of the desktop just left.
+                        after(1, 'settled:', false)
+                    }),
+                },
+            },
+        })
+        const agent = $.BackgroundShuffle.alloc.init
+        workspace.notificationCenter.addObserverSelectorNameObject(
+            agent, 'arrived:', 'NSWorkspaceActiveSpaceDidChangeNotification', $())
+        after(minutes * 60, 'timer:', true)
+        attempt(choose)()
+        $.NSRunLoop.currentRunLoop.run
+    }
+
+    function run() {
+        const mode = '{{ mode }}'
+        if (mode === 'next') choose()
+        else if (mode === 'restore') restore()
+        else if (mode === 'watch') watch(Number('{{ minutes }}'))
+        else throw new Error('Unknown mode: ' + mode)
     }
 
 # ---------------------------------------------------------------- Linux
