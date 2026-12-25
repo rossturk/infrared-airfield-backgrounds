@@ -1,0 +1,5 @@
+# The original scans stay out: three of them are over GitHub's 100 MB limit
+# for a single file. The pictures in 5k/ are made from them.
+/*.tif
+/*.tiff
+.DS_Store
