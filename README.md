@@ -80,7 +80,8 @@ Every recipe says what it is about to change before it changes it.
   in view only.
 - **Linux:** GNOME and KDE Plasma, using the desktop's own slideshow. Not yet
   run on a real desktop.
-- **Windows:** uses Windows' own slideshow. Not yet run.
+- **Windows:** uses Windows' own slideshow. Tested on Windows 11 ARM64
+  (Snapdragon X Elite, Surface Laptop 7) with PowerShell 5.1.
 
 ## Source
 
